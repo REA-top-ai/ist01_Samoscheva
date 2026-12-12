@@ -1,74 +1,156 @@
-#include <fstream>
 #include <iostream>
+#include <fstream>
+#include <cstdint>
 
-static int read_int(const unsigned char* bytes) {
-    return *reinterpret_cast<const int*>(bytes);
+// Читаем байты из файла
+static bool load_file_bytes(const char* path, unsigned char* headers, const int size) {
+    std::ifstream file(path, std::ios::binary);
+
+    if (!file) { return false; }
+
+    file.read(reinterpret_cast<char*>(headers), size);
+    return true;
 }
 
-static short read_short(const unsigned char* bytes) {
-    return *reinterpret_cast<const short*>(bytes);
-}
+// Собираем число из нескольких байтов
+uint32_t bytes_to_int(unsigned char* headers, int position, int size) {
+    uint32_t number = 0;
 
-static void print_pixel(std::ifstream& file, const int offset, const char* name) {
-    unsigned char pixel[3] = {0, 0, 0};
-    file.seekg(offset, std::ios::beg);
-    file.read(reinterpret_cast<char*>(pixel), 3);
+    for (int i = 0; i < size; i++) {
+        number = number + (uint32_t(headers[position + i]) << (8 * i));
+    }
 
-    std::cout << name << " R: " << (int)pixel[2]
-              << " G: " << (int)pixel[1]
-              << " B: " << (int)pixel[0] << std::endl;
+    return number;
 }
 
 int main(const int argc, char** argv) {
+
+    // Получаем путь к файлу
     const char* path = argc > 1 ? argv[1] : "image.bmp";
 
+    // Читаем заголовок
+    unsigned char headers[54];
+
+    if (!load_file_bytes(path, headers, 54)) {
+        return 1;
+    }
+
+    if (headers[0] != 'B' || headers[1] != 'M') {
+        return 1;
+    }
+
+    // Получаем данные из заголовка
+    uint32_t file_size = bytes_to_int(headers, 2, 4);
+    uint32_t offset = bytes_to_int(headers, 10, 4);
+    uint32_t header_size = bytes_to_int(headers, 14, 4);
+    int32_t width = bytes_to_int(headers, 18, 4);
+    int32_t height = bytes_to_int(headers, 22, 4);
+    uint32_t planes = bytes_to_int(headers, 26, 2);
+    uint32_t bits = bytes_to_int(headers, 28, 2);
+    uint32_t compression = bytes_to_int(headers, 30, 4);
+    uint32_t image_size = bytes_to_int(headers, 34, 4);
+    int32_t x_pixels = bytes_to_int(headers, 38, 4);
+    int32_t y_pixels = bytes_to_int(headers, 42, 4);
+    uint32_t colors = bytes_to_int(headers, 46, 4);
+    uint32_t important_colors = bytes_to_int(headers, 50, 4);
+
+    // Выводим данные заголовка
+    std::cout << "Signature: " << headers[0] << headers[1] << std::endl;
+    std::cout << "File size: " << file_size << std::endl;
+    std::cout << "Offset: " << offset << std::endl;
+    std::cout << "Header size: " << header_size << std::endl;
+    std::cout << "Width: " << width << std::endl;
+    std::cout << "Height: " << height << std::endl;
+    std::cout << "Planes: " << planes << std::endl;
+    std::cout << "Bits per pixel: " << bits << std::endl;
+    std::cout << "Compression: " << compression << std::endl;
+    std::cout << "Image size: " << image_size << std::endl;
+    std::cout << "XpixelsPerM: " << x_pixels << std::endl;
+    std::cout << "YpixelsPerM: " << y_pixels << std::endl;
+    std::cout << "ColorsUsed: " << colors << std::endl;
+    std::cout << "ColorsImportant: " << important_colors << std::endl;
+
+    // Проверяем формат изображения
+    if (width <= 0 || height == 0 || header_size < 40 || compression != 0) {
+        return 1;
+    }
+
+    if (bits != 1 && bits != 4 && bits != 8 && bits != 24 && bits != 32) {
+        return 1;
+    }
+
+    // Считаем количество строк и размер одной строки
+    int64_t rows = height;
+
+    if (rows < 0) {
+        rows = -rows;
+    }
+
+    int64_t row_size = (int64_t(width) * bits + 31) / 32 * 4;
+
+    // Задаем координаты углов
+    int x[4] = {0, width - 1, 0, width - 1};
+    int64_t y[4] = {0, 0, rows - 1, rows - 1};
+
+    const char* names[4] = {
+        "Top left",
+        "Top right",
+        "Bottom left",
+        "Bottom right"
+    };
+
+    // Открываем файл для чтения цветов
     std::ifstream file(path, std::ios::binary);
+
     if (!file) {
-        std::cerr << "CANT LOAD FILE: " << path << std::endl;
         return 1;
     }
 
-    unsigned char header[54];
-    file.read(reinterpret_cast<char*>(header), 54);
+    // Находим каждый угол
+    for (int i = 0; i < 4; i++) {
+        int64_t row = y[i];
 
-    if (header[0] != 'B' || header[1] != 'M') {
-        std::cerr << "INVALID BMP FILE SIGNATURE!" << std::endl;
-        return 1;
+        if (height > 0) {
+            row = rows - 1 - y[i];
+        }
+
+        int64_t position = offset + row * row_size + int64_t(x[i]) * bits / 8;
+
+        unsigned char color[3];
+
+        file.seekg(position);
+
+        // Читаем цвет пикселя
+        if (bits == 24 || bits == 32) {
+            file.read(reinterpret_cast<char*>(color), 3);
+        }
+        else {
+            unsigned char value;
+            file.read(reinterpret_cast<char*>(&value), 1);
+
+            if (!file) {
+                return 1;
+            }
+
+            // Находим цвет в палитре
+            int shift = 8 - bits - (int64_t(x[i]) * bits % 8);
+            int index = (value >> shift) & ((1 << bits) - 1);
+
+            file.seekg(14LL + header_size + index * 4);
+            file.read(reinterpret_cast<char*>(color), 3);
+        }
+
+        if (!file) {
+            return 1;
+        }
+
+        // Выводим цвет угла
+        std::cout << names[i]
+                  << " R: " << int(color[2])
+                  << " G: " << int(color[1])
+                  << " B: " << int(color[0])
+                  << std::endl;
     }
-
-    const int data_offset = read_int(&header[10]);
-    const int width = read_int(&header[18]);
-    const int height = read_int(&header[22]);
-    const short bits_per_pixel = read_short(&header[28]);
-
-    std::cout << "2b signature: BM" << std::endl;
-    std::cout << "4b file_size: " << read_int(&header[2]) << std::endl;
-    std::cout << "4b reserved: " << read_int(&header[6]) << std::endl;
-    std::cout << "4b data_offset: " << data_offset << std::endl;
-    std::cout << "4b info_header_size: " << read_int(&header[14]) << std::endl;
-    std::cout << "4b width: " << width << std::endl;
-    std::cout << "4b height: " << height << std::endl;
-    std::cout << "2b planes: " << read_short(&header[26]) << std::endl;
-    std::cout << "2b bits_per_pixel: " << bits_per_pixel << std::endl;
-    std::cout << "4b compression: " << read_int(&header[30]) << std::endl;
-    std::cout << "4b image_size: " << read_int(&header[34]) << std::endl;
-    std::cout << "4b x_pixels_per_m: " << read_int(&header[38]) << std::endl;
-    std::cout << "4b y_pixels_per_m: " << read_int(&header[42]) << std::endl;
-    std::cout << "4b colors_used: " << read_int(&header[46]) << std::endl;
-    std::cout << "4b colors_important: " << read_int(&header[50]) << std::endl;
-
-    const int bytes_per_pixel = bits_per_pixel / 8;
-    const int row_size = ((bits_per_pixel * width + 31) / 32) * 4;
-
-    const int first_row = data_offset;
-    const int last_row = data_offset + (height - 1) * row_size;
-    const int last_column = (width - 1) * bytes_per_pixel;
-
-    std::cout << std::endl;
-    print_pixel(file, last_row, "Top left:");
-    print_pixel(file, last_row + last_column, "Top right:");
-    print_pixel(file, first_row, "Bottom left:");
-    print_pixel(file, first_row + last_column, "Bottom right:");
 
     return 0;
 }
